@@ -65,4 +65,9 @@ sudo systemctl enable credfeto-notification-bot.timer || die "Failed to enable t
 info "Starting credfeto-notification-bot.timer"
 sudo systemctl start credfeto-notification-bot.timer || die "Failed to start timer"
 
+# Only the reverse proxies may reach the published ports; observation mode
+# (log only) unless NOTIFY_FIREWALL_ENFORCE=true in .env. See README.md.
+info "Configuring the ingress firewall"
+sudo "$BASEDIR/firewall/configure" || die "Failed to configure the ingress firewall"
+
 success "Install complete"
