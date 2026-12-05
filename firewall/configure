@@ -1,0 +1,102 @@
+#!/bin/sh
+
+# Locks down ingress to the notifications host's published container ports.
+# Called as root by ../install and ../update (after docker compose up).
+#
+# An nftables table of its own, notify_ingress (ingress.nft.template, loaded by
+# notify-ingress-firewall.service before Docker starts): only the reverse
+# proxies may reach the published ports. firewalld cannot filter them: Docker
+# DNATs published ports itself, and firewalld accepts all DNATed forwarded
+# traffic ("ct status dnat accept") before its policies run. The table matches
+# the ORIGINAL destination port (the published one), not the container port.
+#
+# NOTIFY_FIREWALL_ENFORCE=true in ../.env is the single enforcement knob: the
+# table drops what it does not allow. Otherwise (the default) unmatched
+# traffic still flows and is only logged with the prefix
+# "notify-ingress-unmatched: ". The same rules serve both modes: run in
+# observation mode, check the log for anything legitimate, then enforce.
+#
+# Egress is not handled here.
+
+set -eu
+
+die() {
+    printf '\nERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+info() {
+    printf '\nINFO: %s\n' "$*"
+}
+
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+command -v nft >/dev/null 2>&1 || die "nft is required"
+
+# One run at a time: the update timer can fire while a manual ./update is
+# still configuring.
+exec 9>/run/lock/credfeto-notification-bot-firewall.lock
+flock 9
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ENV_FILE="${SCRIPT_DIR}/../.env"
+CONFIG_DIR="/etc/credfeto-notification-bot"
+UNIT="notify-ingress-firewall.service"
+
+env_value() {
+    [ -f "${ENV_FILE}" ] || return 0
+    grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" | tail -n 1 | cut -d= -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+ENFORCE="false"
+INGRESS_ACTION="# observation mode: log only"
+if [ "$(env_value NOTIFY_FIREWALL_ENFORCE)" = "true" ]; then
+    ENFORCE="true"
+    INGRESS_ACTION="drop"
+fi
+
+# The reverse proxies (Traefik): the only callers of the published ports.
+PROXIES_V4="192.168.140.250 192.168.140.251"
+PROXIES_V6="2a02:8010:61d5:140::250 2a02:8010:61d5:140::251"
+
+# The published host ports, as in ../docker-compose.yml: github-api-proxy,
+# dispatcher-bot HTTPS and workflow-mcp.
+NOTIFY_PORTS="3000, 8081, 8091"
+
+nft_list() {
+    printf '%s' "$*" | sed 's/ /, /g'
+}
+
+info "Configuring the ingress firewall (enforce ${ENFORCE})..."
+
+install -d -m 755 "${CONFIG_DIR}"
+# The address lists are deliberately unquoted: nft_list joins its arguments.
+# shellcheck disable=SC2086
+sed -e "s|@INGRESS_ACTION@|${INGRESS_ACTION}|" \
+    -e "s|@NOTIFY_PORTS@|${NOTIFY_PORTS}|g" \
+    -e "s|@PROXIES4@|$(nft_list ${PROXIES_V4})|" \
+    -e "s|@PROXIES6@|$(nft_list ${PROXIES_V6})|" \
+    "${SCRIPT_DIR}/ingress.nft.template" >"${CONFIG_DIR}/ingress.nft.new"
+nft -c -f "${CONFIG_DIR}/ingress.nft.new" || die "ingress.nft does not parse"
+
+CHANGED="false"
+if ! cmp -s "${CONFIG_DIR}/ingress.nft.new" "${CONFIG_DIR}/ingress.nft"; then
+    CHANGED="true"
+fi
+mv "${CONFIG_DIR}/ingress.nft.new" "${CONFIG_DIR}/ingress.nft"
+
+if ! cmp -s "${SCRIPT_DIR}/${UNIT}" "/etc/systemd/system/${UNIT}"; then
+    install -m 644 "${SCRIPT_DIR}/${UNIT}" "/etc/systemd/system/${UNIT}"
+    systemctl daemon-reload
+    CHANGED="true"
+fi
+systemctl enable "${UNIT}" >/dev/null 2>&1
+
+# The update timer runs this every few minutes, so only reload the table when
+# something changed or it is not loaded. restart replaces it atomically (the
+# file deletes and recreates the table).
+if [ "${CHANGED}" = "true" ] || ! systemctl is-active --quiet "${UNIT}"; then
+    systemctl restart "${UNIT}" || die "Failed to load the ingress firewall"
+    info "Ingress firewall loaded (enforce ${ENFORCE})."
+else
+    info "Ingress firewall unchanged (enforce ${ENFORCE})."
+fi

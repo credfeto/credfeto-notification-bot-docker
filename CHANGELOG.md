@@ -11,6 +11,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 
 ## [Unreleased]
 ### Security
+- Ingress nftables table: only the reverse proxies reach ports 3000, 8081 and 8091; 8080 unpublished
 ### Added
 - Added .ai-instructions and ai/local/index.md from cs-template standard
 - Added the workflow-mcp service over HTTPS on host port 8091 (ghcr.io/credfeto/workflow-mcp:latest)
