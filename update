@@ -108,7 +108,16 @@ info "Script dir: $BASEDIR"
 cd "$BASEDIR" || die "Could not change to $BASEDIR"
 
 info "Updating repo"
+HEAD_BEFORE="$(git rev-parse HEAD)" || die "Failed to read the current commit"
 git pull --ff-only || die "Failed to pull latest changes"
+
+# The pull may have changed this script; run the new version so its steps apply on this run, not the next.
+if [ -z "${NOTIFY_UPDATE_REEXECED:-}" ] && [ "$(git rev-parse HEAD)" != "$HEAD_BEFORE" ]; then
+    info "Repo changed; re-running the updated script"
+    NOTIFY_UPDATE_REEXECED=1
+    export NOTIFY_UPDATE_REEXECED
+    exec "$BASEDIR/update" "$@"
+fi
 
 # workflow-mcp runs as the .NET image's non-root app user (UID/GID 1654), which cannot read root-owned 0600 files
 WORKFLOW_MCP_OWNER="1654:1654"
@@ -149,5 +158,10 @@ sudo firewall-cmd --reload || die "Failed to reload firewall"
 info "Updating docker"
 sudo docker compose pull || die "Failed to pull docker images"
 sudo docker compose up -d || die "Failed to start docker compose services"
+
+# Only the reverse proxies may reach the published ports; observation mode
+# (log only) unless NOTIFY_FIREWALL_ENFORCE=true in .env. See README.md.
+info "Configuring the ingress firewall"
+sudo "$BASEDIR/firewall/configure" || die "Failed to configure the ingress firewall"
 
 success "Update complete"
