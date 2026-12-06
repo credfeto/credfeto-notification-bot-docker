@@ -30,6 +30,33 @@ systemd units, and the extra firewall rules it opened.
 - `workflow-mcp/appsettings-local.json`
 - `proxy/credentials.json` (copy from `proxy/credentials.example.json`)
 
+## Host firewall (ingress)
+
+`install` and `update` (after `docker compose up`) run `firewall/configure` as
+root. It loads an nftables table, `inet notify_ingress`, through
+`notify-ingress-firewall.service`, which starts before Docker so there is no
+unfiltered window after a reboot. firewalld cannot filter Docker-published
+ports (Docker DNATs them and firewalld accepts DNATed traffic before its own
+rules), so the table hooks the forward path ahead of both and matches the
+original (published) destination port.
+
+Only the reverse proxies (`192.168.140.250`, `192.168.140.251` and
+`2a02:8010:61d5:140::250`, `::251`) may open new connections to the published
+ports `3000` (github-api-proxy), `8081` (dispatcher-bot) and `8091`
+(workflow-mcp). Port `8080` is no longer published.
+
+`NOTIFY_FIREWALL_ENFORCE` in `.env` picks the verdict for anything else:
+
+- `false` (default): observation mode. Unmatched connections are allowed and
+  logged with the prefix `notify-ingress-unmatched:`
+  (`journalctl -k --grep notify-ingress-unmatched`).
+- `true`: unmatched connections are dropped.
+
+Run in observation mode first, check the log for legitimate callers (for
+example a proxy connecting from a SLAAC or privacy IPv6 address rather than
+`::250`/`::251`), then set `NOTIFY_FIREWALL_ENFORCE=true` and run `./update`.
+`nft list table inet notify_ingress` shows the live rules.
+
 ## Update flow
 
 Run the `update` script to pull the repo and redeploy containers.
@@ -55,7 +82,9 @@ During `update`:
   - `./certs/workflow-mcp.pfx:/usr/src/app/server.pfx:ro`
 - `workflow-mcp` serves HTTPS on host port `8091`, mapped to container port
   `8081`. `update` opens TCP port `8091` in the firewall for private networks
-  only.
+  only; the ingress table above then limits it to the reverse proxies.
+- When the pull brings a new commit, `update` re-runs itself, so new steps
+  apply on the same run.
 
 If you want to regenerate a certificate, delete `certs/dispatcher.pfx` or
 `certs/workflow-mcp.pfx` and run `./update` again. `update` does not recreate a
