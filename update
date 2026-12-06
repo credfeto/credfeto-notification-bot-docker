@@ -147,7 +147,18 @@ open_port_for_private_networks "8091"
 sudo firewall-cmd --reload || die "Failed to reload firewall"
 
 info "Updating docker"
+images_before=$(sudo docker compose images -q 2>/dev/null | sort)
 sudo docker compose pull || die "Failed to pull docker images"
 sudo docker compose up -d || die "Failed to start docker compose services"
+
+# A pull that moves a tag leaves the previous image dangling once up -d recreates the container.
+# Prune only dangling images (no -a), so nothing in use and nothing tagged is removed, and only
+# when the containers now run different images than before. A failed prune must not fail the
+# update.
+images_now=$(sudo docker compose images -q 2>/dev/null | sort)
+if [ "$images_before" != "$images_now" ]; then
+    info "Pruning dangling docker images"
+    sudo docker image prune --force || info "docker image prune failed (non-fatal)"
+fi
 
 success "Update complete"
