@@ -16,6 +16,10 @@ Use these scripts from the repository root:
 ./reset
 ```
 
+`reset` stops and removes the containers, prunes Docker, runs `install`, then
+starts the stack again (`docker compose up -d --wait`) and prints the container
+state. It exits non-zero if any service fails to start.
+
 ### One-time migration cleanup
 
 If this host previously ran the rootless-podman deployment (see

@@ -18,6 +18,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - update makes a self-signed TLS cert for workflow-mcp and opens port 8091 to private networks only
 - workflow-mcp runs with a read-only root filesystem, all capabilities dropped and no-new-privileges
 ### Fixed
+- reset starts the containers and waits for them, instead of leaving them down until the timer
 - update prunes dangling docker images after a pull changes them, so old images no longer fill /
 - install fills in the checkout path in credfeto-notification-bot.service so the timer works anywhere
 - update checks the checkout is root-owned before pulling, instead of failing git's ownership check
