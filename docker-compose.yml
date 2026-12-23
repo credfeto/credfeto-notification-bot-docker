@@ -6,9 +6,12 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     restart: always
+    labels:
+      com.centurylinklabs.watchtower.scope: notification-bot
     environment:
       WATCHTOWER_NOTIFICATIONS_HOSTNAME: notification-bot
       WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_SCOPE: notification-bot
       WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE:-0 * * * * *}"
 
   notification-bot:
@@ -18,59 +21,7 @@ services:
     restart: always
     stop_grace_period: 500s
     stop_signal: SIGINT
+    labels:
+      com.centurylinklabs.watchtower.scope: notification-bot
     volumes:
       - ./notification/appsettings-local.json:/usr/src/app/appsettings-local.json:ro
-
-  dispatcher-bot:
-    container_name: dispatcher-bot
-    hostname: dispatcher-bot
-    image: ghcr.io/credfeto/dispatcher-bot:latest
-    restart: always
-    stop_grace_period: 500s
-    stop_signal: SIGINT
-    ports:
-      - "8081:8081"
-    volumes:
-      - ./dispatcher/appsettings-local.json:/usr/src/app/appsettings-local.json:ro
-      - ./certs/dispatcher.pfx:/usr/src/app/server.pfx:ro
-      - dispatcher-data:/usr/src/app/data
-
-  workflow-mcp:
-    container_name: workflow-mcp
-    hostname: workflow-mcp
-    image: ghcr.io/credfeto/workflow-mcp:latest
-    restart: always
-    stop_grace_period: 500s
-    stop_signal: SIGINT
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    ports:
-      - "8091:8081"
-    volumes:
-      - ./workflow-mcp/appsettings-local.json:/usr/src/app/appsettings-local.json:ro
-      - ./certs/workflow-mcp.pfx:/usr/src/app/server.pfx:ro
-
-  github-api-proxy:
-    container_name: github-api-proxy
-    hostname: github-api-proxy
-    image: ghcr.io/credfeto/github-api-proxy:latest
-    restart: always
-    stop_grace_period: 500s
-    stop_signal: SIGINT
-    ports:
-      - "3000:3000"
-    environment:
-      - CREDENTIALS_FILE=/proxy/credentials.json
-      - PORT=3000
-    volumes:
-      - ./proxy/credentials.json:/proxy/credentials.json:ro
-
-volumes:
-  dispatcher-data:
-    external: true
-    name: dispatcher-data
