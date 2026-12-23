@@ -41,11 +41,6 @@ info "Script dir: $BASEDIR"
 cd "$BASEDIR" || die "Could not change to $BASEDIR"
 
 require_mount_file "$BASEDIR/notification/appsettings-local.json" "Missing notification/appsettings-local.json"
-require_mount_file "$BASEDIR/dispatcher/appsettings-local.json" "Missing dispatcher/appsettings-local.json"
-require_mount_file "$BASEDIR/workflow-mcp/appsettings-local.json" "Missing workflow-mcp/appsettings-local.json"
-
-require_mount_file "$BASEDIR/proxy/credentials.json" "Missing proxy/credentials.json - copy proxy/credentials.example.json, fill in credentials, and run chmod 644"
-chmod 644 "$BASEDIR/proxy/credentials.json" || die "Failed to set permissions on proxy/credentials.json"
 
 info "Updating systemd scripts"
 case "$BASEDIR" in
@@ -64,10 +59,5 @@ sudo systemctl enable credfeto-notification-bot.timer || die "Failed to enable t
 
 info "Starting credfeto-notification-bot.timer"
 sudo systemctl start credfeto-notification-bot.timer || die "Failed to start timer"
-
-# Only the reverse proxies may reach the published ports; observation mode
-# (log only) unless NOTIFY_FIREWALL_ENFORCE=true in .env. See README.md.
-info "Configuring the ingress firewall"
-sudo "$BASEDIR/firewall/configure" || die "Failed to configure the ingress firewall"
 
 success "Install complete"

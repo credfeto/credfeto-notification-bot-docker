@@ -28,10 +28,14 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - github-api-proxy always publishes host port 3000, matching the port update opens in the firewall
 - install and update replace empty dirs Docker created for missing bind-mounted config or TLS files
 ### Changed
+- The stack runs only watchtower and notification-bot; watchtower is scoped to this stack (#45)
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - Watchtower uses a configurable WATCHTOWER_SCHEDULE cron (default every minute) and cleans old images
 ### Deprecated
 ### Removed
+- dispatcher-bot, workflow-mcp and github-api-proxy moved to their own repositories (#45)
+- The ingress firewall; update removes the old table and its unit from the host (#45)
+- cleanup-podman-migration (#45)
 ### Deployment Changes
 - Migrated deployment from root-run docker compose + watchtower to rootless podman via systemd
 - Reverted deployment from rootless podman to root-run docker compose + watchtower (podman unreliable)
