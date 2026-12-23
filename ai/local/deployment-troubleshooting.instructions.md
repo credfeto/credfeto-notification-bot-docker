@@ -42,7 +42,7 @@ they are kept in case a podman-based approach is ever revisited.
   sudo journalctl CONTAINER_NAME=notification-bot -n 50 --no-pager
   ```
 
-  Swap the container name for `dispatcher-bot` / `github-api-proxy` as needed.
+  Swap the container name as needed.
 - Separately: `runuser -u <user> -- ...` does **not** change the working directory - it inherits the caller's cwd verbatim. Running it from a directory `notification-bot` can't read (e.g. an admin's own home directory) breaks `podman`/`podman-compose` outright with `cannot chdir to <dir>: Permission denied`, unrelated to the journald issue above. Always `cd /opt/credfeto-notification-bot-docker` (or pass `-H`, but note that repoints `HOME` too) before a manual `runuser -u notification-bot -- podman ...` invocation.
 - Under the current docker-based deployment, containers run as root and `docker compose logs -f` / `docker logs <name>` work directly as root with no equivalent reader restriction - this whole entry doesn't apply.
 
