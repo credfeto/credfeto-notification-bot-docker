@@ -29,4 +29,13 @@ sudo docker system prune -f || die "Failed to prune Docker system"
 info "Running install"
 "${BASEDIR}/install" || die "Install failed"
 
+# install only starts the update timer, so without this the stack stays down until its next tick.
+# --wait returns once every service is running (and healthy, where it has a healthcheck), and fails
+# if one exits or turns unhealthy.
+info "Starting containers"
+sudo docker compose up -d --wait || die "Failed to start containers"
+
+info "Container state"
+sudo docker compose ps || die "Failed to list containers"
+
 success "Reset complete"
