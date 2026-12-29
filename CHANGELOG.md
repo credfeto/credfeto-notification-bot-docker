@@ -32,6 +32,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - The stack runs only watchtower and notification-bot; watchtower is scoped to this stack (#45)
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - Watchtower uses a configurable WATCHTOWER_SCHEDULE cron (default every minute) and cleans old images
+- Replaced Watchtower with notification-bot-update.timer, an hourly ./update at UPDATE_MINUTE (#48)
 ### Deprecated
 ### Removed
 - dispatcher-bot, workflow-mcp and github-api-proxy moved to their own repositories (#45)

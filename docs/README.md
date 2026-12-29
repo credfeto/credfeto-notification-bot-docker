@@ -19,13 +19,8 @@ revert) — and the lessons that remain relevant to this docker-based setup
 are kept in `ai/local/deployment-troubleshooting.instructions.md` (marked
 historical where podman-specific).
 
-## Watchtower configuration
+## Updates
 
-Watchtower is configured in `docker-compose.yml`:
-
-- `WATCHTOWER_SCHEDULE` is a 6-field cron expression (seconds first). It
-  defaults to `0 * * * * *` (every minute). To override it, copy
-  `env.example` to `.env` next to `docker-compose.yml` and set
-  `WATCHTOWER_SCHEDULE` there, for example `WATCHTOWER_SCHEDULE=0 */5 * * * *`
-  for every five minutes. `.env` is git-ignored and must never be committed.
-- `WATCHTOWER_CLEANUP` is `true`, so old images are removed after an update.
+Watchtower used to update the containers. `notification-bot-update.timer`
+now runs `./update` once an hour instead, at `UPDATE_MINUTE` from `.env`
+(see "Scheduled updates" in the top-level `README.md`).

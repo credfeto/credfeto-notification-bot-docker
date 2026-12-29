@@ -1,0 +1,17 @@
+[Unit]
+Description=Update the notification bot from its repo and images (./update)
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+# The lock a manual ./update takes too, so the two never overlap. A run that
+# finds it held is skipped (exit 75) rather than failed. ./update installs
+# /usr/local/sbin/notification-bot-update as a symlink to itself; keep the lock path in
+# sync with ./update.
+ExecStart=/usr/bin/flock -n -E 75 /run/notification-bot-update.lock /usr/local/sbin/notification-bot-update
+SuccessExitStatus=75
+Environment=NOTIFICATION_BOT_UPDATE_LOCKED=1
+Environment=NOTIFICATION_BOT_UPDATE_TRIGGER=timer
+# A hung pull must not hold the lock for ever.
+TimeoutStartSec=30min

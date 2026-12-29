@@ -1,5 +1,21 @@
 #!/bin/sh
 
+# Brings the notification bot up to date with this repo and its images: pulls
+# the checkout (re-running itself once if that changed it), then pulls the
+# images and recreates only the containers whose image or config changed.
+#
+# Run it by hand as a user with sudo, or as root. notification-bot-update.timer
+# runs it as root every hour at UPDATE_MINUTE (see README.md, "Scheduled
+# updates"); this script installs and enables that timer itself. A manual run
+# and the timer never overlap: both hold /run/notification-bot-update.lock.
+#
+# A run from the timer with nothing new pulls, finds nothing to do and exits 0.
+# A manual run, or any run that pulled new commits, also runs ./install. Any
+# failure exits non-zero, so a failed scheduled run shows in
+# `systemctl --failed`.
+
+set -eu
+
 die() {
     printf '\nERROR: %s\n' "$*" >&2
     exit 1
@@ -13,13 +29,132 @@ info() {
     printf '\nINFO: %s\n' "$*"
 }
 
+is_root() {
+    [ "$(id -u)" -eq 0 ]
+}
+
+# Root (the timer) runs commands directly; anyone else goes through sudo.
+as_root() {
+    if is_root; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+# The last assignment of $1 in .env, trimmed and without surrounding quotes.
+env_value() {
+    grep -E "^[[:space:]]*$1[[:space:]]*=" "${ENV_FILE}" 2>/dev/null | tail -n 1 | cut -d= -f2- |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+
+# Prints the minute (00-59) notification-bot-update.timer fires at: UPDATE_MINUTE, else the
+# minute field of the host's old WATCHTOWER_SCHEDULE (a 6-field cron with
+# seconds, "0 17 * * * *", or a 5-field one, "17 * * * *"), so a host keeps its
+# old slot without an .env edit; else DEFAULT_UPDATE_MINUTE.
+update_minute() {
+    minute="$(env_value UPDATE_MINUTE)"
+    source_name="UPDATE_MINUTE"
+
+    if [ -z "${minute}" ]; then
+        schedule="$(env_value WATCHTOWER_SCHEDULE)"
+        source_name="WATCHTOWER_SCHEDULE"
+
+        # The fields hold '*', which must not glob.
+        set -f
+        # shellcheck disable=SC2086 # intentional word splitting into the cron fields
+        set -- ${schedule}
+        set +f
+
+        case "$#" in
+            6) minute="$2" ;;
+            5) minute="$1" ;;
+            0) minute="" ;;
+            *) die "WATCHTOWER_SCHEDULE in ${ENV_FILE} is not a 5 or 6 field cron expression - set UPDATE_MINUTE" ;;
+        esac
+    fi
+
+    if [ -z "${minute}" ]; then
+        minute="${DEFAULT_UPDATE_MINUTE}"
+        source_name="the default"
+    fi
+
+    case "${minute}" in
+        [0-9]) minute="0${minute}" ;;
+        [0-5][0-9]) ;;
+        *) die "The update minute from ${source_name} is '${minute}', not a single minute 0-59 - set UPDATE_MINUTE in ${ENV_FILE}" ;;
+    esac
+
+    printf '%s\n' "${minute}"
+}
+
+# Runs git in the checkout. As root, git runs as the checkout's owner, so a
+# scheduled pull neither trips git's safe.directory ownership check nor leaves
+# root-owned files in .git that a later pull by that user could not replace.
+repo_git() {
+    if is_root && [ "${REPO_OWNER}" != "root" ]; then
+        command -v runuser >/dev/null 2>&1 || die "runuser is required to run git as ${REPO_OWNER}"
+        owner_home="$(getent passwd "${REPO_OWNER}" | cut -d: -f6)"
+        [ -n "${owner_home}" ] || die "Could not find the home directory of ${REPO_OWNER}"
+        runuser -u "${REPO_OWNER}" -- env HOME="${owner_home}" git -C "${BASEDIR}" "$@"
+    else
+        git -C "${BASEDIR}" "$@"
+    fi
+}
+
+# Installs a unit file when it differs from the installed one. Prints its name
+# when it changed.
+install_unit() {
+    source_file="$1"
+    unit="$2"
+    target="${SYSTEMD_DIR}/${unit}"
+
+    if [ -f "${target}" ] && cmp -s "${source_file}" "${target}"; then
+        return
+    fi
+
+    as_root install -m 644 "${source_file}" "${target}" || die "Failed to install ${target}"
+    printf '%s\n' "${unit}"
+}
+
+ensure_update_timer() {
+    minute="$(update_minute)"
+
+    as_root ln -sfn "${SELF}" "${UPDATE_LINK}" || die "Failed to link ${UPDATE_LINK}"
+
+    timer_tmp="$(mktemp "${TMPDIR:-/tmp}/notification-bot-update.timer.XXXXXX")" || die "Failed to create a temporary file"
+    trap 'rm -f "${timer_tmp}"' EXIT HUP INT TERM
+    sed -e "s|@UPDATE_MINUTE@|${minute}|g" "${BASEDIR}/systemd/notification-bot-update.timer" > "${timer_tmp}" ||
+        die "Failed to render notification-bot-update.timer"
+
+    changed="$(install_unit "${BASEDIR}/systemd/notification-bot-update.service" notification-bot-update.service)"
+    changed="${changed}$(install_unit "${timer_tmp}" notification-bot-update.timer)"
+
+    rm -f "${timer_tmp}"
+    trap - EXIT HUP INT TERM
+
+    if [ -n "${changed}" ]; then
+        info "Installing notification-bot-update.timer (hourly at minute ${minute})"
+        as_root systemctl daemon-reload || die "Failed to reload systemd"
+        as_root systemctl enable notification-bot-update.timer >/dev/null 2>&1 || die "Failed to enable notification-bot-update.timer"
+        # Restarting the timer leaves a running notification-bot-update.service alone.
+        as_root systemctl restart notification-bot-update.timer || die "Failed to start notification-bot-update.timer"
+        return
+    fi
+
+    as_root systemctl is-enabled --quiet notification-bot-update.timer ||
+        as_root systemctl enable notification-bot-update.timer >/dev/null 2>&1 || die "Failed to enable notification-bot-update.timer"
+    as_root systemctl is-active --quiet notification-bot-update.timer ||
+        as_root systemctl start notification-bot-update.timer || die "Failed to start notification-bot-update.timer"
+}
+
 remove_empty_mount_directory() {
     path="$1"
 
     # Docker creates a root-owned directory at a bind-mount source that is missing when compose starts
     if [ -d "$path" ]; then
         if [ -z "$(ls -A "$path" 2>/dev/null)" ]; then
-            sudo rmdir "$path" || die "Failed to remove empty directory at $path"
+            as_root rmdir "$path" || die "Failed to remove empty directory at $path"
             info "Removed empty directory Docker created at $path; once $path exists as a file, run 'sudo docker compose up -d --force-recreate' because the running container still has the old directory mounted"
         else
             die "$path exists as a non-empty directory; remove or rename it, then rerun update"
@@ -35,22 +170,59 @@ require_mount_file() {
     [ -f "$mount_file" ] || die "$missing_message"
 }
 
-BASEDIR="$(dirname "$(readlink -f "$0")")"
-info "Script dir: $BASEDIR"
+SELF="$(readlink -f "$0")"
+BASEDIR="$(dirname "${SELF}")"
+ENV_FILE="${BASEDIR}/.env"
+# Keep in sync with systemd/notification-bot-update.service.
+LOCK_FILE="/run/notification-bot-update.lock"
+UPDATE_LINK="/usr/local/sbin/notification-bot-update"
+SYSTEMD_DIR="/etc/systemd/system"
+DEFAULT_UPDATE_MINUTE="00"
 
-cd "$BASEDIR" || die "Could not change to $BASEDIR"
+# --- One run at a time. notification-bot-update.service takes the lock itself and sets
+# NOTIFICATION_BOT_UPDATE_LOCKED; a manual run takes it here and runs this script again
+# under it.
+if [ "${NOTIFICATION_BOT_UPDATE_LOCKED:-}" != "1" ]; then
+    command -v flock >/dev/null 2>&1 || die "flock is required"
 
-info "Updating repo"
-HEAD_BEFORE="$(git rev-parse HEAD)" || die "Failed to read the current commit"
-git pull --ff-only || die "Failed to pull latest changes"
+    if ! is_root; then
+        # Only root can create files in /run; anyone can lock an existing one.
+        command -v sudo >/dev/null 2>&1 || die "sudo is required"
+        sudo touch "${LOCK_FILE}" || die "Failed to create ${LOCK_FILE}"
+    fi
 
-# The pull may have changed this script; run the new version so its steps apply on this run, not the next.
-if [ -z "${NOTIFY_UPDATE_REEXECED:-}" ] && [ "$(git rev-parse HEAD)" != "$HEAD_BEFORE" ]; then
-    info "Repo changed; re-running the updated script"
-    NOTIFY_UPDATE_REEXECED=1
-    export NOTIFY_UPDATE_REEXECED
-    exec "$BASEDIR/update" "$@"
+    lock_status=0
+    NOTIFICATION_BOT_UPDATE_LOCKED=1 flock -n -E 75 "${LOCK_FILE}" "${SELF}" "$@" || lock_status=$?
+    [ "${lock_status}" -ne 75 ] || die "Another update is already running (${LOCK_FILE} is locked)"
+    exit "${lock_status}"
 fi
+
+info "Script dir: ${BASEDIR}"
+
+cd "${BASEDIR}" || die "Could not change to ${BASEDIR}"
+
+command -v git >/dev/null 2>&1 || die "git is required"
+command -v docker >/dev/null 2>&1 || die "docker is required"
+is_root || command -v sudo >/dev/null 2>&1 || die "sudo is required"
+
+REPO_OWNER="$(stat -c %U "${BASEDIR}/.git")" || die "Could not find the owner of ${BASEDIR}/.git"
+
+# --- Pull the checkout; a run that changed it re-runs itself once, so the
+# rest of the run is the new script.
+if [ "${NOTIFICATION_BOT_UPDATE_PULLED:-}" != "1" ]; then
+    info "Updating repo"
+    before="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+    repo_git pull --ff-only --quiet || die "Failed to pull latest changes"
+    after="$(repo_git rev-parse HEAD)" || die "Failed to read the current commit"
+
+    if [ "${before}" != "${after}" ]; then
+        info "Repo updated from ${before} to ${after}; re-running the new ./update"
+        exec env NOTIFICATION_BOT_UPDATE_PULLED=1 NOTIFICATION_BOT_UPDATE_CHANGED=1 "${SELF}" "$@"
+    fi
+fi
+
+# Fail before changing anything when the timer's minute is invalid.
+update_minute >/dev/null || exit 1
 
 require_mount_file "$BASEDIR/notification/appsettings-local.json" "Missing notification/appsettings-local.json"
 [ -f "$BASEDIR/.env" ] || die "Missing .env file"
@@ -60,25 +232,31 @@ require_mount_file "$BASEDIR/notification/appsettings-local.json" "Missing notif
 # and its unit if they are still there.
 if [ -f /etc/systemd/system/notify-ingress-firewall.service ]; then
     info "Removing the old ingress firewall"
-    sudo systemctl disable --now notify-ingress-firewall.service || die "Failed to stop notify-ingress-firewall.service"
-    sudo rm -f /etc/systemd/system/notify-ingress-firewall.service || die "Failed to remove notify-ingress-firewall.service"
-    sudo systemctl daemon-reload || die "Failed to reload systemd"
-    sudo rm -rf /etc/credfeto-notification-bot || die "Failed to remove /etc/credfeto-notification-bot"
+    as_root systemctl disable --now notify-ingress-firewall.service || die "Failed to stop notify-ingress-firewall.service"
+    as_root rm -f /etc/systemd/system/notify-ingress-firewall.service || die "Failed to remove notify-ingress-firewall.service"
+    as_root systemctl daemon-reload || die "Failed to reload systemd"
+    as_root rm -rf /etc/credfeto-notification-bot || die "Failed to remove /etc/credfeto-notification-bot"
 fi
 
+# --- ./install (removes the old 5-minute credfeto-notification-bot timer) runs
+# on a manual run or when the repo changed; a scheduled run with no new commits
+# skips it.
+if [ "${NOTIFICATION_BOT_UPDATE_CHANGED:-}" = "1" ] || [ "${NOTIFICATION_BOT_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    "${BASEDIR}/install" || die "Failed to install"
+fi
+
+# --- Bring the stack up to date: up -d recreates only the containers whose
+# image or config changed, and --remove-orphans removes containers of services
+# no longer in docker-compose.yml (the old watchtower).
 info "Updating docker"
-images_before=$(sudo docker compose images -q 2>/dev/null | sort)
-sudo docker compose pull || die "Failed to pull docker images"
-sudo docker compose up -d || die "Failed to start docker compose services"
+as_root docker compose pull --quiet || die "Failed to pull docker images"
+as_root docker compose up -d --remove-orphans || die "Failed to start docker compose services"
 
-# A pull that moves a tag leaves the previous image dangling once up -d recreates the container.
-# Prune only dangling images (no -a), so nothing in use and nothing tagged is removed, and only
-# when the containers now run different images than before. A failed prune must not fail the
-# update.
-images_now=$(sudo docker compose images -q 2>/dev/null | sort)
-if [ "$images_before" != "$images_now" ]; then
-    info "Pruning dangling docker images"
-    sudo docker image prune --force || info "docker image prune failed (non-fatal)"
-fi
+# A pull that moves a tag leaves the previous image dangling once up -d
+# recreates the container. Prune only dangling images (no -a), so nothing in
+# use and nothing tagged is removed.
+as_root docker image prune -f >/dev/null || die "Failed to prune dangling docker images"
+
+ensure_update_timer
 
 success "Update complete"

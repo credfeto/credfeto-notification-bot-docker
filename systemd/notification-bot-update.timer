@@ -1,0 +1,12 @@
+[Unit]
+Description=Hourly update of the notification bot (./update)
+
+[Timer]
+# @UPDATE_MINUTE@ is replaced by ./update: UPDATE_MINUTE from .env, else the
+# minute of the host's old WATCHTOWER_SCHEDULE.
+OnCalendar=*-*-* *:@UPDATE_MINUTE@:00
+Persistent=false
+RandomizedDelaySec=0
+
+[Install]
+WantedBy=timers.target

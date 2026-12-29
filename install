@@ -13,13 +13,26 @@ info() {
     printf '\nINFO: %s\n' "$*"
 }
 
+is_root() {
+    [ "$(id -u)" -eq 0 ]
+}
+
+# Root (./update from notification-bot-update.timer) runs commands directly; anyone else goes through sudo.
+as_root() {
+    if is_root; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 remove_empty_mount_directory() {
     path="$1"
 
     # Docker creates a root-owned directory at a bind-mount source that is missing when compose starts
     if [ -d "$path" ]; then
         if [ -z "$(ls -A "$path" 2>/dev/null)" ]; then
-            sudo rmdir "$path" || die "Failed to remove empty directory at $path"
+            as_root rmdir "$path" || die "Failed to remove empty directory at $path"
             info "Removed empty directory Docker created at $path; once $path exists as a file, run 'sudo docker compose up -d --force-recreate' because the running container still has the old directory mounted"
         else
             die "$path exists as a non-empty directory; remove or rename it, then rerun install"
@@ -35,29 +48,32 @@ require_mount_file() {
     [ -f "$mount_file" ] || die "$missing_message"
 }
 
+# The old credfeto-notification-bot timer ran ./update every 5 minutes.
+# notification-bot-update.timer, which ./update installs, replaces it.
+remove_old_update_timer() {
+    old_service=/etc/systemd/system/credfeto-notification-bot.service
+    old_timer=/etc/systemd/system/credfeto-notification-bot.timer
+
+    [ -f "$old_service" ] || [ -f "$old_timer" ] || return 0
+
+    info "Removing the old credfeto-notification-bot timer"
+    if [ -f "$old_timer" ]; then
+        # Stops only the timer; a run of the old service that called this finishes normally.
+        as_root systemctl disable --now credfeto-notification-bot.timer || die "Failed to stop credfeto-notification-bot.timer"
+    fi
+    as_root rm -f "$old_timer" "$old_service" || die "Failed to remove the old credfeto-notification-bot units"
+    as_root systemctl daemon-reload || die "Failed to reload systemd"
+}
+
 BASEDIR="$(dirname "$(readlink -f "$0")")"
 info "Script dir: $BASEDIR"
 
 cd "$BASEDIR" || die "Could not change to $BASEDIR"
 
+is_root || command -v sudo >/dev/null 2>&1 || die "sudo is required"
+
 require_mount_file "$BASEDIR/notification/appsettings-local.json" "Missing notification/appsettings-local.json"
 
-info "Updating systemd scripts"
-case "$BASEDIR" in
-    *"|"*|*"&"*|*"\\"*) die "Checkout path $BASEDIR contains a character the unit template cannot substitute (| & or \\)" ;;
-esac
-# The unit points at this checkout, wherever it lives, rather than a fixed path
-sed "s|@BASEDIR@|$BASEDIR|g" "$BASEDIR/systemd-unit/credfeto-notification-bot.service" | sudo tee /etc/systemd/system/credfeto-notification-bot.service >/dev/null || die "Failed to install service unit"
-sudo chmod 644 /etc/systemd/system/credfeto-notification-bot.service || die "Failed to set permissions on service unit"
-sudo cp "$BASEDIR/systemd-unit/credfeto-notification-bot.timer" /etc/systemd/system/credfeto-notification-bot.timer || die "Failed to install timer unit"
-
-info "Reloading systemd"
-sudo systemctl daemon-reload || die "Failed to reload systemd"
-
-info "Enabling credfeto-notification-bot.timer"
-sudo systemctl enable credfeto-notification-bot.timer || die "Failed to enable timer"
-
-info "Starting credfeto-notification-bot.timer"
-sudo systemctl start credfeto-notification-bot.timer || die "Failed to start timer"
+remove_old_update_timer
 
 success "Install complete"
