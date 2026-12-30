@@ -1,19 +1,5 @@
 ---
 services:
-  watchtower:
-    image: nickfedor/watchtower:latest
-    container_name: watchtower
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    restart: always
-    labels:
-      com.centurylinklabs.watchtower.scope: notification-bot
-    environment:
-      WATCHTOWER_NOTIFICATIONS_HOSTNAME: notification-bot
-      WATCHTOWER_CLEANUP: "true"
-      WATCHTOWER_SCOPE: notification-bot
-      WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE:-0 * * * * *}"
-
   notification-bot:
     container_name: notification-bot
     hostname: notification-bot
@@ -21,7 +7,5 @@ services:
     restart: always
     stop_grace_period: 500s
     stop_signal: SIGINT
-    labels:
-      com.centurylinklabs.watchtower.scope: notification-bot
     volumes:
       - ./notification/appsettings-local.json:/usr/src/app/appsettings-local.json:ro
