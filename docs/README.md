@@ -14,8 +14,8 @@ back to the docker-based setup this file now describes as current.
 The full migration writeup (systemd unit design, the four real-host issues
 hit and fixed, the firewalld/journald gotchas, the trade-offs made) is not
 reproduced here since it no longer describes current behaviour, but is
-preserved in git history — see PRs #14, #15, #18, #19 and issue #20 (the
-revert) — and the lessons that remain relevant to this docker-based setup
+preserved in git history (see PRs #14, #15, #18, #19 and issue #20, the
+revert), and the lessons that remain relevant to this docker-based setup
 are kept in `ai/local/deployment-troubleshooting.instructions.md` (marked
 historical where podman-specific).
 
